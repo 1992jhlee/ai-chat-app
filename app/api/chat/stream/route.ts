@@ -1,4 +1,5 @@
 import { chatError } from "@/lib/chat-errors"
+import { hasValidAccessToken } from "@/lib/require-user"
 import { parseChatRequest } from "@/lib/chat-request"
 import { streamMcpChat } from "@/lib/chat-mcp-stream"
 import {
@@ -13,6 +14,16 @@ export const maxDuration = 60
 const NO_STORE = { "Cache-Control": "no-store" }
 
 export async function POST(request: Request) {
+  if (!(await hasValidAccessToken(request))) {
+    return Response.json(
+      chatError(
+        "UNAUTHORIZED",
+        "로그인이 필요합니다. 다시 로그인한 뒤 시도해 주세요.",
+      ),
+      { status: 401, headers: NO_STORE },
+    )
+  }
+
   let body: unknown
   try {
     body = await request.json()

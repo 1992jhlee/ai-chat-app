@@ -1,3 +1,4 @@
+import { authJsonHeaders } from "@/lib/auth-header"
 import type { InspectorImage } from "@/lib/inspector-result"
 import type { InspectorCatalog, InspectorServer } from "@/lib/inspector-types"
 import { toMcpConnectBody } from "@/lib/inspector-config"
@@ -11,7 +12,7 @@ export async function connectInspector(
   return readJson<InspectorCatalog>(
     await fetch("/api/inspector/session", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await authJsonHeaders(),
       body: JSON.stringify(toMcpConnectBody(server)),
       signal,
     }),
@@ -23,7 +24,7 @@ export async function resumeInspector(ids: string[], signal?: AbortSignal) {
   const body = await readJson<{ sessions: { id: string; catalog: InspectorCatalog }[] }>(
     await fetch("/api/inspector/session/resume", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await authJsonHeaders(),
       body: JSON.stringify({ ids }),
       signal,
     }),
@@ -33,12 +34,16 @@ export async function resumeInspector(ids: string[], signal?: AbortSignal) {
 
 export async function disconnectInspector(ids: string[]) {
   if (ids.length === 0) return
-  await fetch("/api/inspector/session", {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids }),
-    keepalive: true,
-  }).catch(() => undefined)
+  try {
+    await fetch("/api/inspector/session", {
+      method: "DELETE",
+      headers: await authJsonHeaders(),
+      body: JSON.stringify({ ids }),
+      keepalive: true,
+    })
+  } catch {
+    return
+  }
 }
 
 export async function invokeInspector(
@@ -49,7 +54,7 @@ export async function invokeInspector(
   return readJson<{ isError: boolean; result: unknown; images?: InspectorImage[] }>(
     await fetch("/api/inspector/invoke", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await authJsonHeaders(),
       body: JSON.stringify({ id, ...body }),
       signal,
     }),

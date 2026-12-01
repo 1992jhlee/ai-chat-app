@@ -4,6 +4,7 @@ import { useEffect } from "react"
 import Link from "next/link"
 import { AlertTriangle, MessageSquare, PanelLeft, Trash2 } from "lucide-react"
 
+import { AccountMenu } from "@/components/auth-gate"
 import { CapabilityPanel } from "@/components/inspector/inspector-capability-panel"
 import { ExportDialog } from "@/components/inspector/inspector-export-dialog"
 import { ImportDialog } from "@/components/inspector/inspector-import-dialog"
@@ -58,19 +59,22 @@ export function InspectorPage() {
             </p>
           </div>
         </div>
-        <Link href="/" className={buttonVariants({ variant: "outline" })}>
-          <MessageSquare aria-hidden="true" />
-          채팅
-        </Link>
+        <div className="flex items-center gap-2">
+          <AccountMenu />
+          <Link href="/" className={buttonVariants({ variant: "outline" })}>
+            <MessageSquare aria-hidden="true" />
+            채팅
+          </Link>
+        </div>
       </header>
       <div className="flex gap-2 border-b bg-muted/60 px-4 py-2 text-xs text-muted-foreground">
         <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
         <div className="space-y-1">
           <p>
-            추가한 서버는 이 앱을 여는 사람과 공유되는 데이터베이스에 남고, 연결
-            중인 서버는 새로고침 후에도 이어집니다. 환경 변수와 헤더 값은
-            저장하지 않으므로 연결을 끊거나 서버가 다시 시작되면 다시 입력하세요.
-            공용 PC에서는 명령과 인수에 비밀번호나 토큰을 입력하지 마세요.
+            추가한 서버는 로그인한 계정에 저장되고, 연결 중인 서버는 새로고침
+            후에도 이어집니다. 환경 변수와 헤더 값은 저장하지 않으므로 연결을
+            끊거나 서버가 다시 시작되면 다시 입력하세요. 공용 PC에서는 사용 후
+            로그아웃하고, 명령과 인수에 비밀번호나 토큰을 입력하지 마세요.
           </p>
           {inspector.storageFailed ? (
             <p role="status">서버 목록을 데이터베이스에 저장하지 못했습니다.</p>

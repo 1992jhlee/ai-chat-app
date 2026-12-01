@@ -4,6 +4,13 @@ import {
   type StoredLibrary,
   type StoredSession,
 } from "@/lib/chat-db"
+import {
+  isStoredSession,
+  normalizeSession,
+  parseLibrary,
+  parseMessageList,
+} from "@/lib/chat-record"
+import { browserSupabase } from "@/lib/supabase"
 import type { ChatMessage, ChatSessionSummary } from "@/lib/chat-types"
 
 const STORAGE_KEY = "ai-chat-app:sessions"
@@ -39,9 +46,28 @@ let dirty = false
 let failed = false
 let saving = false
 let reloadHeld = false
+let epoch = 0
 let writeTimer: ReturnType<typeof setTimeout> | null = null
 let clearLocalAfterSave = false
+let saveTask: Promise<void> = Promise.resolve()
 const listeners = new Set<() => void>()
+
+export function resetChatStorage() {
+  epoch += 1
+  if (writeTimer) clearTimeout(writeTimer)
+  writeTimer = null
+  library = null
+  snapshot = EMPTY_SNAPSHOT
+  loaded = false
+  loading = null
+  synced = false
+  canPersist = false
+  dirty = false
+  failed = false
+  saving = false
+  clearLocalAfterSave = false
+  emit()
+}
 
 export function setChatStorageReloadHeld(held: boolean) {
   reloadHeld = held
@@ -130,20 +156,36 @@ function ensureLoaded() {
 }
 
 async function loadInitial() {
+  const stamp = epoch
+  const { data } = await browserSupabase().auth.getSession()
+  if (stamp !== epoch) return
+  if (!data.session) {
+    library = blankLibrary()
+    loaded = true
+    canPersist = false
+    synced = false
+    failed = false
+    snapshot = toSnapshot(false)
+    emit()
+    return
+  }
   try {
     const remote = await fetchChatLibrary()
+    if (stamp !== epoch) return
     if (remote) {
       library = adopt(remote)
     } else {
       const local = readLocalLibrary()
       library = adopt(local ?? blankLibrary())
       await saveChatLibrary(serializableLibrary())
+      if (stamp !== epoch) return
       if (local) clearLocalChat()
     }
     synced = true
     canPersist = true
     failed = false
   } catch {
+    if (stamp !== epoch) return
     failed = true
     canPersist = false
     if (!library) library = adopt(readLocalLibrary() ?? blankLibrary())
@@ -155,15 +197,18 @@ async function loadInitial() {
 
 async function reloadFromRemote() {
   if (!loaded || reloadHeld || writeTimer || saving) return
+  const stamp = epoch
   let remote: StoredLibrary | null
   try {
     remote = await fetchChatLibrary()
   } catch {
+    if (stamp !== epoch) return
     failed = true
     snapshot = toSnapshot(true)
     emit()
     return
   }
+  if (stamp !== epoch) return
 
   canPersist = true
   if (!synced && remote) {
@@ -206,16 +251,22 @@ function scheduleLibrary() {
   }, WRITE_DELAY)
 }
 
+export function flushChatStorage() {
+  return flushLibrary()
+}
+
 function flushLibrary() {
-  if (!loaded || !dirty || saving) return
+  if (!loaded || !dirty || saving) return saveTask
   if (writeTimer) {
     clearTimeout(writeTimer)
     writeTimer = null
   }
-  void runSave()
+  saveTask = runSave()
+  return saveTask
 }
 
 async function runSave() {
+  const stamp = epoch
   if (!canPersist || !library) {
     failed = true
     snapshot = toSnapshot(true)
@@ -225,22 +276,25 @@ async function runSave() {
 
   saving = true
   try {
-    while (dirty && library && canPersist) {
+    while (dirty && library && canPersist && stamp === epoch) {
       dirty = false
       try {
         await saveChatLibrary(serializableLibrary())
+        if (stamp !== epoch) return
         failed = false
         if (clearLocalAfterSave) {
           clearLocalChat()
           clearLocalAfterSave = false
         }
       } catch {
+        if (stamp !== epoch) return
         dirty = true
         failed = true
         break
       }
     }
   } finally {
+    if (stamp !== epoch) return
     saving = false
     snapshot = toSnapshot(failed)
     emit()
@@ -382,112 +436,6 @@ function hasContent(messages: ChatMessage[]): boolean {
   return messages.some(
     (message) => message.role === "user" || message.content.trim().length > 0,
   )
-}
-
-function parseLibrary(raw: string | null): StoredLibrary | null {
-  if (!raw) return null
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed) || !Array.isArray(parsed.sessions)) return null
-    const sessions = parsed.sessions
-      .filter(isStoredSession)
-      .map(normalizeSession)
-      .slice(0, MAX_SESSIONS)
-    if (sessions.length === 0) return null
-    const activeId =
-      typeof parsed.activeId === "string" &&
-      sessions.some((session) => session.id === parsed.activeId)
-        ? parsed.activeId
-        : sessions[0].id
-    return { activeId, sessions }
-  } catch {
-    return null
-  }
-}
-
-function parseMessageList(raw: string | null): ChatMessage[] {
-  if (!raw) return []
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed) || !Array.isArray(parsed.messages)) return []
-    return parsed.messages
-      .filter(isChatMessage)
-      .map(normalizeMessage)
-      .slice(-MAX_MESSAGES)
-  } catch {
-    return []
-  }
-}
-
-function isStoredSession(value: unknown): value is StoredSession {
-  if (!isRecord(value)) return false
-  return (
-    typeof value.id === "string" &&
-    typeof value.title === "string" &&
-    typeof value.createdAt === "string" &&
-    typeof value.updatedAt === "string" &&
-    Array.isArray(value.messages) &&
-    value.messages.every(isChatMessage)
-  )
-}
-
-function normalizeSession(session: StoredSession): StoredSession {
-  return { ...session, messages: session.messages.map(normalizeMessage) }
-}
-
-function normalizeMessage(message: ChatMessage): ChatMessage {
-  const tools = normalizeTools(message.tools)
-  return {
-    id: message.id,
-    role: message.role,
-    content: message.content,
-    ...(message.notice ? { notice: message.notice } : {}),
-    ...(tools ? { tools } : {}),
-  }
-}
-
-function normalizeTools(value: ChatMessage["tools"]) {
-  if (!Array.isArray(value)) return undefined
-  const tools = value.flatMap((tool) => {
-    if (!tool || typeof tool !== "object") return []
-    if (typeof tool.id !== "string" || typeof tool.name !== "string") return []
-    if (typeof tool.serverName !== "string" || !isRecord(tool.arguments)) return []
-    const status = tool.status === "done" || tool.status === "error" ? tool.status : "error"
-    return [
-      {
-        id: tool.id,
-        name: tool.name,
-        serverName: tool.serverName,
-        arguments: tool.arguments,
-        status,
-        ...(typeof tool.result === "string" ? { result: tool.result } : {}),
-        ...(status === "error"
-          ? {
-              error:
-                tool.status === "running"
-                  ? "도구 실행이 끝나기 전에 대화가 중단되었습니다."
-                  : typeof tool.error === "string"
-                    ? tool.error
-                    : "도구를 실행하지 못했습니다.",
-            }
-          : {}),
-      },
-    ]
-  })
-  return tools.length > 0 ? tools : undefined
-}
-
-function isChatMessage(value: unknown): value is ChatMessage {
-  if (!isRecord(value)) return false
-  return (
-    typeof value.id === "string" &&
-    (value.role === "user" || value.role === "assistant") &&
-    typeof value.content === "string"
-  )
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null
 }
 
 function emit() {

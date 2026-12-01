@@ -1,6 +1,9 @@
+"use client"
+
 import Link from "next/link"
 import { PanelLeft, Server } from "lucide-react"
 
+import { AccountMenu } from "@/components/auth-gate"
 import { Button, buttonVariants } from "@/components/ui/button"
 
 type ChatHeaderProps = {
@@ -40,6 +43,7 @@ export function ChatHeader({
         </div>
       </div>
       <div className="flex items-center gap-2">
+        <AccountMenu />
         <Link
           href="/inspector"
           className={buttonVariants({ variant: "outline" })}

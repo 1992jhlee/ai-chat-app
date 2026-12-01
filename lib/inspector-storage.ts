@@ -1,4 +1,5 @@
 import { fetchMcpServers, saveMcpServers } from "@/lib/inspector-db"
+import { browserSupabase } from "@/lib/supabase"
 import { emptyCatalog } from "@/lib/inspector-types"
 import type {
   InspectorServer,
@@ -44,11 +45,27 @@ let cache: InspectorLibrary = emptyLibrary
 let loaded = false
 let loading: Promise<void> | null = null
 let holders = 0
+let epoch = 0
 let writeTimer: ReturnType<typeof setTimeout> | null = null
 let pending: StoredLibrary | null = null
 let saving = false
 let hideListener = false
+let saveTask: Promise<void> = Promise.resolve()
 const listeners = new Set<() => void>()
+const waiters: Array<(ok: boolean) => void> = []
+
+export function resetInspectorStorage() {
+  epoch += 1
+  if (writeTimer) clearTimeout(writeTimer)
+  writeTimer = null
+  pending = null
+  waiters.splice(0).forEach((resolve) => resolve(false))
+  cache = emptyLibrary
+  loaded = false
+  loading = null
+  saving = false
+  emit()
+}
 
 export function holdInspectorReload() {
   holders += 1
@@ -83,14 +100,16 @@ export function ensureInspectorServers() {
   if (typeof window === "undefined") return Promise.resolve(emptyLibrary)
   if (loaded) return Promise.resolve(cache)
   if (!loading) {
+    const stamp = epoch
     loading = pullLibrary()
       .then((library) => {
+        if (stamp !== epoch) return
         cache = library
         loaded = true
         emit()
       })
       .catch((error: unknown) => {
-        loading = null
+        if (stamp === epoch) loading = null
         throw error
       })
   }
@@ -115,13 +134,17 @@ export function flushInspectorServers() {
     clearTimeout(writeTimer)
     writeTimer = null
   }
-  return runSave()
+  if (!pending || saving) return saveTask
+  saveTask = runSave()
+  return saveTask
 }
 
 async function reloadInspectorServers() {
   if (!loaded || holders > 0 || pending || saving) return
+  const stamp = epoch
   try {
     const library = await pullLibrary()
+    if (stamp !== epoch) return
     const next = JSON.stringify(library)
     if (next === JSON.stringify(cache)) return
     cache = library
@@ -132,12 +155,17 @@ async function reloadInspectorServers() {
 }
 
 async function pullLibrary(): Promise<InspectorLibrary> {
+  const stamp = epoch
+  const { data } = await browserSupabase().auth.getSession()
+  if (stamp !== epoch || !data.session) return emptyLibrary
   const remote = await fetchMcpServers()
+  if (stamp !== epoch) return emptyLibrary
   if (remote.servers.length > 0) return parseLibrary(JSON.stringify(remote))
 
   const local = readLocalLibrary()
   if (local.servers.length === 0) return local
   await saveMcpServers(toLibrary(local.servers, local.selectedId, new Set(local.connectedIds)))
+  if (stamp !== epoch) return emptyLibrary
   localStorage.removeItem(STORAGE_KEY)
   return local
 }
@@ -148,27 +176,27 @@ function enqueueSave() {
     if (writeTimer) clearTimeout(writeTimer)
     writeTimer = setTimeout(() => {
       writeTimer = null
-      void runSave()
+      void flushInspectorServers()
     }, WRITE_DELAY)
   })
 }
 
-const waiters: Array<(ok: boolean) => void> = []
-
 async function runSave() {
   if (!pending || saving) return
+  const stamp = epoch
   const library = pending
   pending = null
   const resolvers = waiters.splice(0)
   saving = true
   try {
     await saveMcpServers(library)
-    resolvers.forEach((resolve) => resolve(true))
+    resolvers.forEach((resolve) => resolve(stamp === epoch))
   } catch {
     resolvers.forEach((resolve) => resolve(false))
   } finally {
+    if (stamp !== epoch) return
     saving = false
-    if (pending) void runSave()
+    if (pending) void flushInspectorServers()
   }
 }
 

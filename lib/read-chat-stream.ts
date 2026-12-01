@@ -1,3 +1,4 @@
+import { authJsonHeaders } from "@/lib/auth-header"
 import { chatError, isChatError } from "@/lib/chat-errors"
 import type {
   ChatError,
@@ -17,15 +18,19 @@ export async function readChatStream(
 ): Promise<void> {
   let response: Response
   try {
+    const headers = await authJsonHeaders()
     response = await fetch("/api/chat/stream", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ messages, servers }),
       signal,
       cache: "no-store",
     })
   } catch (error) {
     if (signal.aborted || isAbortError(error)) throw error
+    if (error instanceof Error && error.message.includes("로그인")) {
+      throw chatError("UNAUTHORIZED", error.message)
+    }
     throw chatError("NETWORK")
   }
 
